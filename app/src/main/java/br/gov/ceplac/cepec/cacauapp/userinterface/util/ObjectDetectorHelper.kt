@@ -126,7 +126,7 @@ class ObjectDetectorHelper(
     /** Preferir GPU (com fallback automático para CPU/XNNPACK). */
     var preferirGpu: Boolean = true
 
-    /** Tenta GPU (FP16) com aquecimento; valida e só mantém se rodar sem erro e mais rápido que ~600 ms. */
+    /** Tenta GPU (FP16) com aquecimento; valida e só mantém se rodar sem erro, com saída válida e mais rápido que ~900 ms. */
     private fun criarInterpreterGpuOuCpu(file: File, threads: Int): Interpreter? {
         if (!preferirGpu) return null
         val prefs = context.getSharedPreferences("cacau_gpu_guard", Context.MODE_PRIVATE)
@@ -148,18 +148,52 @@ class ObjectDetectorHelper(
                 delegate = d
                 val i = Interpreter(file, Interpreter.Options().apply { addDelegate(d) })
                 interpGpu = i
-                if (i.outputTensorCount != 1 || i.getInputTensor(0).dataType() != DataType.FLOAT32) {
+                if (i.outputTensorCount != 1 || i.getInputTensor(0).dataType() != DataType.FLOAT32 || i.getOutputTensor(0).dataType() != DataType.FLOAT32) {
                     throw IllegalStateException("Modelo não elegível para GPU")
                 }
-                val inBuf = ByteBuffer.allocateDirect(i.getInputTensor(0).numBytes()).order(ByteOrder.nativeOrder())
-                val outBuf = ByteBuffer.allocateDirect(i.getOutputTensor(0).numBytes()).order(ByteOrder.nativeOrder())
+                val inTensor = i.getInputTensor(0)
+                val outTensor = i.getOutputTensor(0)
+                val inBuf = ByteBuffer.allocateDirect(inTensor.numBytes()).order(ByteOrder.nativeOrder())
+                val outBuf = ByteBuffer.allocateDirect(outTensor.numBytes()).order(ByteOrder.nativeOrder())
+                val inFloatView = inBuf.asFloatBuffer()
+                val inFloatCount = inTensor.numBytes() / 4
+                for (k in 0 until inFloatCount) {
+                    inFloatView.put((k % 251) / 255f)
+                }
+                inBuf.rewind()
                 i.run(inBuf, outBuf) // aquecimento (compila shaders)
                 inBuf.rewind(); outBuf.rewind()
                 val t0 = System.nanoTime()
                 i.run(inBuf, outBuf)
                 val ms = (System.nanoTime() - t0) / 1_000_000
-                Log.d("Detector", "GPU delegate ${file.name}: ${ms}ms/frame")
-                if (ms > 600) throw IllegalStateException("GPU lenta (${ms}ms)")
+                val outFloatView = outBuf.asFloatBuffer()
+                val totalOutFloats = outTensor.numBytes() / 4
+                val outShape = outTensor.shape()
+                val rowCount = outShape.getOrNull(1) ?: 0
+                val colCount = outShape.getOrNull(2) ?: 0
+                var hasNonZeroBox = false
+                var hasNonZeroClass = false
+                outFloatView.rewind()
+                for (idx in 0 until totalOutFloats) {
+                    val v = outFloatView.get()
+                    if (v.isNaN() || v.isInfinite()) {
+                        throw IllegalStateException("Saída GPU inválida (NaN/Inf)")
+                    }
+                    if (kotlin.math.abs(v) > 1e-4f) {
+                        val isClassIdx = if (rowCount in 5..12 && colCount > 100) {
+                            (idx / colCount) >= 4
+                        } else if (colCount in 5..12 && rowCount > 100) {
+                            (idx % colCount) >= 4
+                        } else {
+                            true
+                        }
+                        if (isClassIdx) hasNonZeroClass = true else hasNonZeroBox = true
+                    }
+                }
+                Log.d("Detector", "GPU delegate ${file.name}: ${ms}ms/frame box=$hasNonZeroBox cls=$hasNonZeroClass")
+                if (ms > 900 || !hasNonZeroBox || !hasNonZeroClass) {
+                    throw IllegalStateException("GPU inválida/lenta (${ms}ms box=$hasNonZeroBox cls=$hasNonZeroClass)")
+                }
                 i
             }
             if (resultado != null) {
@@ -1576,13 +1610,24 @@ class ObjectDetectorHelper(
             val isRustMummified = rustRatio >= 0.26f && darkMatteRatio >= 0.24f && valMean < 0.62f
 
             return when (classIdx) {
-                0 -> if (isColdGrayDry || isDarkBrownDry || isPredominantlyNecroticMatte || isRustMummified) 3 else 0
+                0 -> if (isColdGrayDry || (probClass3 >= 0.08f && (isDarkBrownDry || isPredominantlyNecroticMatte || isRustMummified))) 3 else 0
                 1 -> if ((isColdGrayDry || isPredominantlyNecroticMatte) && whiteSporeRatio < 0.12f && probBest < 0.65f) 3 else 1
                 else -> {
-                    if ((rbDiff < 0.10f && satMean < 0.20f && valMean < 0.58f) ||
-                        (darkMatteRatio >= 0.55f && valMean < 0.52f && rbDiff < 0.18f) ||
-                        (isRustMummified && probClass3 >= 0.14f)
-                    ) 3 else classIdx
+                    val maxDiseaseProb = maxOf(probClass0, probClass1, probClass3)
+                    val maxDiseaseIdx = when {
+                        probClass1 >= probClass0 && probClass1 >= probClass3 -> 1
+                        probClass3 >= probClass0 && probClass3 >= probClass1 -> 3
+                        else -> 0
+                    }
+                    when {
+                        probClass1 >= 0.16f && whiteSporeRatio >= 0.20f && (darkMatteRatio >= 0.10f || rustRatio >= 0.10f) -> 1
+                        (rbDiff < 0.10f && satMean < 0.20f && valMean < 0.58f) ||
+                            (darkMatteRatio >= 0.55f && valMean < 0.52f && rbDiff < 0.18f) ||
+                            (isRustMummified && probClass3 >= 0.14f) -> 3
+                        probClass0 >= 0.16f && (rustRatio >= 0.20f || (darkMatteRatio >= 0.30f && rbDiff >= 0.12f)) -> 0
+                        maxDiseaseProb >= 0.24f && maxDiseaseProb >= probBest * 0.65f -> maxDiseaseIdx
+                        else -> classIdx
+                    }
                 }
             }
         }
@@ -1608,19 +1653,25 @@ class ObjectDetectorHelper(
             val endX = (x2 - bw * 0.2f).toInt().coerceIn(startX + 1, w)
             val startY = (y1 + bh * 0.2f).toInt().coerceIn(0, h - 1)
             val endY = (y2 - bh * 0.2f).toInt().coerceIn(startY + 1, h)
-            val stepY = ((endY - startY) / 16).coerceAtLeast(1)
-            val stepX = ((endX - startX) / 16).coerceAtLeast(1)
+            val cropW = (endX - startX).coerceAtLeast(1)
+            val cropH = (endY - startY).coerceAtLeast(1)
+            val cropPixels = IntArray(cropW * cropH)
+            bmp.getPixels(cropPixels, 0, cropW, startX, startY, cropW, cropH)
+            val stepY = (cropH / 16).coerceAtLeast(1)
+            val stepX = (cropW / 16).coerceAtLeast(1)
 
             var darkCount = 0
             var whiteSporeCount = 0
             var brownCount = 0
+            var healthyGreenYellowCount = 0
             var count = 0
 
-            var y = startY
-            while (y < endY) {
-                var x = startX
-                while (x < endX) {
-                    val px = bmp.getPixel(x, y)
+            var y = 0
+            while (y < cropH) {
+                val rowOffset = y * cropW
+                var x = 0
+                while (x < cropW) {
+                    val px = cropPixels[rowOffset + x]
                     val r = ((px shr 16) and 0xFF) / 255f
                     val g = ((px shr 8) and 0xFF) / 255f
                     val b = (px and 0xFF) / 255f
@@ -1631,7 +1682,8 @@ class ObjectDetectorHelper(
 
                     if (cmax < 0.36f || (cmax < 0.50f && sat < 0.28f && rb < 0.16f)) darkCount++
                     if (cmax > 0.74f && sat < 0.20f) whiteSporeCount++
-                    if (r > g * 1.18f && cmax in 0.25f..0.70f && rb > 0.20f) brownCount++
+                    if (r > g * 1.15f && cmax in 0.20f..0.70f && rb >= 0.14f && sat >= 0.26f) brownCount++
+                    if (g >= r * 0.88f && cmax >= 0.32f && (g - b) >= 0.12f) healthyGreenYellowCount++
                     count++
                     x += stepX
                 }
@@ -1641,11 +1693,14 @@ class ObjectDetectorHelper(
             val darkRatio = darkCount.toFloat() / count
             val sporeRatio = whiteSporeCount.toFloat() / count
             val brownRatio = brownCount.toFloat() / count
+            val healthyRatio = healthyGreenYellowCount.toFloat() / count
 
             return when {
-                sporeRatio >= 0.26f && (darkRatio >= 0.12f || brownRatio >= 0.12f) -> "Moniliase"
+                sporeRatio >= 0.24f && (darkRatio >= 0.12f || brownRatio >= 0.12f) -> "Moniliase"
+                darkRatio >= 0.52f && brownRatio < 0.25f -> "VassouraBruxa"
+                (brownRatio >= 0.42f && darkRatio < 0.35f) ||
+                    (brownRatio >= 0.22f && (brownRatio + darkRatio) >= 0.55f && healthyRatio < 0.35f) -> "PodridaoParda"
                 darkRatio >= 0.55f -> "VassouraBruxa"
-                brownRatio >= 0.55f && darkRatio < 0.28f -> "PodridaoParda"
                 else -> "Sadio"
             }
         }

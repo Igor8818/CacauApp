@@ -201,7 +201,7 @@ class ModelAndStateUnitTest {
         )
         assertEquals(0, clsPodridao)
 
-        // Frutos secos marrons-escuros típicos de Vassoura de Bruxa (chirimoya / seca)
+        // Frutos secos marrons-escuros típicos de Vassoura de Bruxa (chirimoya / seca) com competição de classe 3
         for ((r, g, b) in listOf(Triple(95, 72, 58), Triple(130, 105, 85))) {
             val pxSecoEscuro = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
             val gridSecoEscuro = IntArray(w * h) { pxSecoEscuro }
@@ -215,7 +215,8 @@ class ModelAndStateUnitTest {
                 x1Tensor = 10f,
                 y1Tensor = 10f,
                 x2Tensor = 90f,
-                y2Tensor = 90f
+                y2Tensor = 90f,
+                probClass3 = 0.10f
             )
             assertEquals("Esperado VassouraBruxa (3) para RGB($r,$g,$b)", 3, clsSeco)
         }
