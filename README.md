@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="logo_cacauapp.jpg" alt="CacauApp Banner" width="100%" />
+  <img src="docs/assets/logo_cacauapp.jpg" alt="CacauApp Banner" width="100%" />
 </div>
 
 # 📱 CacauApp — Android Nativo Offline-First & Inferência YOLOv8 On-Device
@@ -82,16 +82,16 @@ O **CacauApp** resolve este gargalo ao unificar **visão computacional local**, 
 
 ---
 
-## 🏛️ Engenharia de Software & Governança por Especificações (SDD)
+## 🏛️ Engenharia de Software & Especificações Formais (SDD)
 
-Este projeto segue **Spec-Driven Development (SDD)** com auditoria por subagentes de contexto zero:
+Projetado e mantido por **Igor Sena Hagge** com **Spec-Driven Development (SDD)** e contratos cross-stack verificados continuamente em CI:
 * **[`docs/REGRAS_DE_NEGOCIO.md`](docs/REGRAS_DE_NEGOCIO.md):** Regras agronômicas de campo (`RN-MOB-01` a `RN-MOB-05`) e laboratório (`RN-BACK-01` a `RN-BACK-05`).
 * **Contratos Formais Cross-Stack ([`docs/specs/`](docs/specs/)):**
   * `SPEC-000`: Matriz de concordância Mobile ↔ API ↔ CSV ↔ Web.
   * `SPEC-001`: Sincronização idempotente, EXIF e memória.
   * `SPEC-002`: Letterbox isomórfico (YOLO), projeção inversa e ergonomia da câmera.
   * `SPEC-003`: Fórmulas de produtividade líquida clonal (`kg/ha` e `@/ha`).
-* **[`AGENTS.md`](AGENTS.md) & [`.agents/skills/`](.agents/skills/):** Protocolos de auditoria cega com zero viés.
+* **Pipeline Modular de Visão Computacional:** Motor TFLite (`ObjectDetectorHelper`) desacoplado em componentes especializados — `YoloPostProcessor` (decodificação Raw/End2End, NMS multiclasse e projeção Letterbox), `CacaoDiseaseHeuristics` (refinamento colorimétrico e morfológico) e `TfliteMetadataExtractor` (extração de metadados ZIP/FlatBuffer e Ultralytics).
 
 ---
 
